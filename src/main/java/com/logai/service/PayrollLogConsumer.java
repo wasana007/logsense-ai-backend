@@ -11,6 +11,7 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 @Service
@@ -39,6 +40,11 @@ public class PayrollLogConsumer {
 
         String id = consumerRecord.key();
         String json = consumerRecord.value();
+
+        if (id == null) {
+            log.warn("Mottatt payroll-melding uten correlationId — ignorerer");
+            return;
+        }
 
         LogEvent event;
         try {
@@ -69,13 +75,9 @@ public class PayrollLogConsumer {
             String result = agentService.handle(formatted);
             storageService.saveResult(id, result);
 
-            ws.convertAndSend(TOPIC, Map.of(
-                    "correlationId", id,
-                    "source", source,
-                    "message", message,
-                    "result", result,
-                    "status", LogStatus.COMPLETED.name()
-            ));
+            Map<String, Object> payload = wsPayload(id, source, message, LogStatus.COMPLETED);
+            payload.put("result", result);
+            ws.convertAndSend(TOPIC, payload);
 
             log.info("done id={}", id);
 
@@ -83,12 +85,18 @@ public class PayrollLogConsumer {
             log.error("failed id={}", id, e);
             storageService.saveFailed(id, e.getMessage());
 
-            ws.convertAndSend(TOPIC, Map.of(
-                    "correlationId", id,
-                    "source", source,
-                    "message", message,
-                    "status", LogStatus.FAILED.name()
-            ));
+            ws.convertAndSend(TOPIC, wsPayload(id, source, message, LogStatus.FAILED));
         }
+    }
+
+    // Map.of() rejects null values, so a payroll event without source/message
+    // (or a null LLM result) would throw NPE and break the WebSocket update.
+    private Map<String, Object> wsPayload(String id, String source, String message, LogStatus status) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("correlationId", id);
+        payload.put("source", source);
+        payload.put("message", message);
+        payload.put("status", status.name());
+        return payload;
     }
 }

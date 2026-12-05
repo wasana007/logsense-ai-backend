@@ -239,4 +239,41 @@ class PayrollLogConsumerTest {
             verify(storageService, never()).saveResult(any(), any());
         }
     }
+
+    @Nested
+    @DisplayName("consume() — null handling")
+    class NullHandling {
+
+        @Test
+        @DisplayName("ignores message without correlationId")
+        void ignoresNullKey() {
+            payrollLogConsumer.consume(new ConsumerRecord<>(KAFKA_TOPIC, 0, 0L, null, "{}"));
+
+            verifyNoInteractions(mapper, agentService, storageService, ws);
+        }
+
+        @Test
+        @DisplayName("marks COMPLETED and notifies WebSocket even when event message is null")
+        void handlesNullMessage() throws Exception {
+            when(mapper.readValue(anyString(), eq(LogEvent.class)))
+                    .thenReturn(new LogEvent(CORRELATION_ID, EMPLOYEE_ID, LEVEL_ERROR, null));
+            when(storageService.savePendingIfAbsent(eq(CORRELATION_ID), anyString()))
+                    .thenReturn(true);
+            when(agentService.handle(anyString())).thenReturn(AGENT_RESULT);
+
+            payrollLogConsumer.consume(consumerRecord("{}"));
+
+            verify(storageService).saveResult(CORRELATION_ID, AGENT_RESULT);
+            verify(storageService, never()).saveFailed(any(), any());
+
+            ArgumentCaptor<Object> captor = ArgumentCaptor.forClass(Object.class);
+            verify(ws).convertAndSend(eq(TOPIC), captor.capture());
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = (Map<String, Object>) captor.getValue();
+            assertThat(payload)
+                    .containsEntry("status", LogStatus.COMPLETED.name())
+                    .containsEntry("message", null);
+        }
+    }
 }
